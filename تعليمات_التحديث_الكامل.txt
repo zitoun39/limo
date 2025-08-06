@@ -1,0 +1,93 @@
+# تعليمات تحديث نظام LIMS - إصلاح شامل
+
+هذه التعليمات تغطي تحديث قاعدة البيانات وإصلاح مشاكل الاتصال بالخادم في صفحة تسجيل العينة.
+
+## 1. تحديث قاعدة البيانات
+
+**ملاحظة هامة:** إذا كان لديك بيانات موجودة في قاعدة البيانات وتريد الاحتفاظ بها، فمن الأفضل استخدام أوامر `ALTER TABLE` و `UPDATE` المذكورة في التعليمات السابقة. استخدام ملف SQL كامل لإعادة إنشاء قاعدة البيانات سيؤدي إلى مسح جميع البيانات الموجودة.
+
+**الخيار الأول: استخدام ملف `lims_db_complete.sql` (موصى به للتركيب الجديد أو إذا كنت لا تهتم بالبيانات القديمة)**
+
+هذا الملف يحتوي على بنية قاعدة البيانات كاملة مع بيانات أولية للجداول الأساسية. سيقوم بإنشاء جميع الجداول اللازمة.
+
+1.  **احذف قاعدة البيانات القديمة (إذا كانت موجودة):**
+    افتح سطر الأوامر (Terminal/CMD) وسجل الدخول إلى MySQL:
+    ```bash
+    mysql -u root -p
+    ```
+    ثم نفذ الأمر التالي:
+    ```sql
+    DROP DATABASE IF EXISTS lims_db;
+    ```
+
+2.  **استورد ملف `lims_db_complete.sql`:**
+    من سطر الأوامر (خارج بيئة MySQL):
+    ```bash
+    mysql -u root -p < /path/to/lims_db_complete.sql
+    ```
+    (استبدل `/path/to/` بالمسار الفعلي للملف، وهو `/home/ubuntu/lims_db_complete.sql` في هذه الحالة).
+
+**الخيار الثاني: تحديث قاعدة بيانات موجودة (للاحتفاظ بالبيانات)**
+
+إذا كنت ترغب في الاحتفاظ ببياناتك، قم بتنفيذ أوامر SQL التالية يدوياً في قاعدة بيانات `lims_db` (عبر سطر الأوامر أو phpMyAdmin):
+
+```sql
+-- إضافة عمود code_prefix إلى جدول sample_types إذا لم يكن موجوداً
+ALTER TABLE sample_types ADD COLUMN IF NOT EXISTS code_prefix VARCHAR(10) DEFAULT 'SP';
+
+-- تحديث قيم code_prefix لأنواع العينات الموجودة
+UPDATE sample_types SET code_prefix = 'DR' WHERE id = 1;
+UPDATE sample_types SET code_prefix = 'IN' WHERE id = 2;
+UPDATE sample_types SET code_prefix = 'WW' WHERE id = 3;
+
+-- إضافة الأعمدة الجديدة إلى جدول samples إذا لم تكن موجودة
+ALTER TABLE samples ADD COLUMN IF NOT EXISTS collection_time TIME AFTER collection_date;
+ALTER TABLE samples ADD COLUMN IF NOT EXISTS analyst_id INT AFTER collected_by;
+ALTER TABLE samples ADD COLUMN IF NOT EXISTS analysis_request_date DATE AFTER analyst_id;
+ALTER TABLE samples ADD COLUMN IF NOT EXISTS priority VARCHAR(20) DEFAULT 'عادية' AFTER analysis_request_date;
+ALTER TABLE samples ADD COLUMN IF NOT EXISTS notes TEXT AFTER priority;
+
+-- إضافة مفاتيح خارجية جديدة (تأكد من وجود الجداول users و water_types)
+ALTER TABLE samples ADD CONSTRAINT fk_analyst FOREIGN KEY (analyst_id) REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE samples ADD CONSTRAINT fk_water_type FOREIGN KEY (water_type_id) REFERENCES water_types(id) ON DELETE SET NULL;
+```
+
+## 2. تحديث ملفات الواجهة الخلفية (Backend)
+
+استبدل الملفات التالية في مجلد `backend` الخاص بمشروعك (`/var/www/html/backend/`):
+
+*   `config.php`
+*   `get_sample_types.php`
+*   `get_water_types.php`
+*   `get_users.php`
+*   `generate_sample_code.php`
+*   `add_sample.php`
+
+## 3. تحديث ملفات الواجهة الأمامية (Frontend)
+
+استبدل ملف `sample_form.html` في مجلد `pages` الخاص بمشروعك (`/var/www/html/pages/`).
+
+## 4. إعدادات الخادم (تأكد من تطبيقها)
+
+1.  **تأكد من تثبيت PHP و MySQL و Apache2.**
+2.  **تأكد من تمكين وحدة `pdo_mysql` في PHP.**
+3.  **تأكد من صلاحيات الوصول المناسبة للملفات والمجلدات** في مجلد `www/html` (يجب أن تكون مملوكة لمستخدم `www-data` وصلاحيات 755 للمجلدات و 644 للملفات).
+    ```bash
+    sudo chown -R www-data:www-data /var/www/html
+    sudo find /var/www/html -type d -exec chmod 755 {} \;
+    sudo find /var/www/html -type f -exec chmod 644 {} \;
+    ```
+4.  **أعد تشغيل خادم Apache2** بعد تطبيق التغييرات:
+    ```bash
+    sudo systemctl restart apache2
+    ```
+
+## 5. الاختبار
+
+بعد تطبيق جميع التحديثات، قم بفتح صفحة `sample_form.html` في المتصفح عبر خادم الويب (مثال: `http://localhost/pages/sample_form.html`) وقم باختبار ما يلي:
+
+1.  **تحميل أنواع العينات، أنواع المياه، والمستخدمين:** تأكد من أن القوائم المنسدلة تظهر البيانات بشكل صحيح ولا توجد أخطاء في الاتصال بالخادم.
+2.  **توليد رمز العينة:** اختر نوع عينة وتأكد من أن رمز العينة يتم توليده تلقائياً.
+3.  **حفظ العينة:** املأ جميع الحقول المطلوبة وحاول حفظ عينة جديدة. تأكد من عدم ظهور خطأ `Missing field` وأن العينة يتم حفظها بنجاح في قاعدة البيانات.
+4.  **التحاليل المخصصة:** تأكد من أن قسم التحاليل المخصصة يظهر ويختفي بشكل صحيح عند اختيار 
+
